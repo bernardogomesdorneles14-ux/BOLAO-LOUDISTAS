@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useState } from 'react';
+import { format } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import toast from 'react-hot-toast';
+import api from '../lib/api';
+import { useAuth } from '../contexts/AuthContext';
+import AdminMatchModal from '../components/AdminMatchModal';
+import { Badge, Button, Card, EmptyState, Input, LoadingState, PageHeader, StatCard } from '../components/ui';
+
+export default function AdminPage() {
+  const { user: me } = useAuth();
+  const [matches, setMatches] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [tab, setTab] = useState('matches');
+  const [loading, setLoading] = useState(true);
+  const [selectedMatch, setSelectedMatch] = useState(null);
+  const [showModal, setShowModal] = useState(false);
+  const [champion, setChampion] = useState('');
+  const [savingChampion, setSavingChampion] = useState(false);
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [matchesRes, usersRes] = await Promise.all([
+        api.get('/matches'),
+        api.get('/admin/users'),
+      ]);
+      setMatches(matchesRes.data.matches || []);
+      setUsers(usersRes.data.users || []);
+    } catch {
+      toast.error('Erro ao carregar dados do admin.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  function openNewMatch() {
+    setSelectedMatch({});
+    setShowModal(true);
+  }
+
+  function openEditMatch(match) {
+    setSelectedMatch(match);
+    setShowModal(true);
+  }
+
+  async function handlePromoteUser(userId, userName) {
+    if (!confirm(`Promover "${userName}" a admin?`)) return;
+    try {
+      await api.patch(`/admin/users/${userId}/promote`);
+      toast.success(`${userName} agora e admin.`);
+      fetchData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Erro ao promover usuario.');
+    }
+  }
+
+  async function handleDemoteUser(userId, userName) {
+    if (!confirm(`Remover admin de "${userName}"?`)) return;
+    try {
+      await api.patch(`/admin/users/${userId}/demote`);
+      toast.success(`${userName} agora e usuario comum.`);
+      fetchData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Erro ao rebaixar usuario.');
+    }
+  }
+
+  async function handleDeleteUser(userId, userName) {
+    if (!confirm(`Excluir "${userName}" do bolao?`)) return;
+    try {
+      await api.delete(`/admin/users/${userId}`);
+      toast.success('Usuario removido.');
+      fetchData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Erro ao remover usuario.');
+    }
+  }
+
+  async function saveChampion(event) {
+    event.preventDefault();
+    if (!champion.trim()) return toast.error('Informe a selecao campea.');
+
+    setSavingChampion(true);
+    try {
+      const { data } = await api.post('/admin/champion-result', { champion });
+      toast.success(`Campeao salvo. ${data.processed || 0} palpites processados.`);
+      setChampion('');
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Erro ao salvar campeao.');
+    } finally {
+      setSavingChampion(false);
+    }
+  }
+
+  const openMatches = matches.filter((match) => match.status === 'UPCOMING').length;
+  const finishedMatches = matches.filter((match) => match.status === 'FINISHED').length;
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow={`Admin - ${me?.name || ''}`}
+        title="Painel admin"
+        description="Gerencie jogos, usuarios, resultados e o campeao oficial."
+      />
+
+      <div className="space-y-5 px-4 py-5 sm:px-0">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <StatCard label="Jogos" value={matches.length} tone="yellow" />
+          <StatCard label="Abertos" value={openMatches} tone="green" />
+          <StatCard label="Finalizados" value={finishedMatches} tone="white" />
+          <StatCard label="Usuarios" value={users.length} tone="blue" />
+        </div>
+
+        <Card className="p-3">
+          <div className="flex gap-2 overflow-x-auto">
+            {[
+              ['matches', `Jogos (${matches.length})`],
+              ['users', `Usuarios (${users.length})`],
+              ['champion', 'Campeao'],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={`flex-shrink-0 border-4 border-brutal-black px-3 py-2 font-display text-xs tracking-wider ${
+                  tab === key ? 'bg-brutal-black text-brutal-yellow' : 'bg-brutal-white hover:bg-brutal-yellow'
+                }`}
+              >
+                {label.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </Card>
+
+        {tab === 'matches' && (
+          <div className="space-y-4">
+            <Button variant="success" className="w-full" onClick={openNewMatch}>CADASTRAR NOVO JOGO</Button>
+            {loading ? (
+              <LoadingState rows={3} type="row" />
+            ) : matches.length === 0 ? (
+              <EmptyState title="Nenhum jogo cadastrado" description="Crie o primeiro jogo para liberar palpites." />
+            ) : (
+              <div className="grid gap-3 lg:grid-cols-2">
+                {matches.map((match) => (
+                  <button
+                    key={match.id}
+                    onClick={() => openEditMatch(match)}
+                    className="border-4 border-brutal-black bg-brutal-white p-4 text-left shadow-brutal transition-all hover:translate-x-1 hover:translate-y-1 hover:shadow-none"
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <Badge tone={match.status === 'FINISHED' ? 'dark' : match.status === 'LOCKED' ? 'warning' : 'success'}>{match.status}</Badge>
+                      <span className="text-xs font-bold text-brutal-black/50">
+                        {format(new Date(match.matchDate), 'dd/MM HH:mm', { locale: ptBR })}
+                      </span>
+                    </div>
+                    <p className="font-display text-lg">{match.homeTeam} x {match.awayTeam}</p>
+                    {match.status === 'FINISHED' && <p className="font-display text-brutal-green">{match.homeScore} x {match.awayScore}</p>}
+                    <p className="mt-1 text-xs font-bold text-brutal-black/50">{match.stage || 'Sem fase'} - {match.guesses?.length || 0} palpite(s)</p>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'users' && (
+          <div className="grid gap-3 lg:grid-cols-2">
+            {loading ? (
+              <LoadingState rows={4} type="row" />
+            ) : users.length === 0 ? (
+              <EmptyState title="Nenhum usuario" description="Usuarios cadastrados aparecem aqui." />
+            ) : (
+              users.map((user) => (
+                <Card key={user.id} className={`p-4 ${user.role === 'ADMIN' ? 'bg-brutal-yellow' : ''}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="truncate font-display text-lg">{user.name}</p>
+                        {user.role === 'ADMIN' && <Badge tone="dark">ADMIN</Badge>}
+                        {user.id === me?.id && <Badge tone="info">VOCE</Badge>}
+                      </div>
+                      <p className="truncate text-xs font-bold text-brutal-black/50">{user.email}</p>
+                      <p className="mt-1 text-sm font-bold">
+                        {user.points} pts - {user._count?.guesses || 0} palpites - {user._count?.groupMemberships || 0} grupos
+                      </p>
+                    </div>
+                    {user.id !== me?.id && (
+                      <div className="flex flex-col gap-2">
+                        {user.role === 'USER' ? (
+                          <Button size="sm" variant="secondary" onClick={() => handlePromoteUser(user.id, user.name)}>ADMIN</Button>
+                        ) : (
+                          <Button size="sm" variant="warning" onClick={() => handleDemoteUser(user.id, user.name)}>USER</Button>
+                        )}
+                        <Button size="sm" variant="danger" onClick={() => handleDeleteUser(user.id, user.name)}>EXCLUIR</Button>
+                      </div>
+                    )}
+                  </div>
+                </Card>
+              ))
+            )}
+          </div>
+        )}
+
+        {tab === 'champion' && (
+          <Card className="p-4">
+            <h2 className="font-display text-xl">Campeao oficial</h2>
+            <p className="mt-1 text-sm font-bold text-brutal-black/60">
+              Ao salvar, o backend marca quem acertou o campeao e adiciona os pontos extras no ranking calculado.
+            </p>
+            <form onSubmit={saveChampion} className="mt-4 flex flex-col gap-3 sm:flex-row">
+              <Input value={champion} onChange={(event) => setChampion(event.target.value)} placeholder="Brasil" className="sm:min-w-[280px]" />
+              <Button type="submit" variant="success" loading={savingChampion}>SALVAR CAMPEAO</Button>
+            </form>
+          </Card>
+        )}
+      </div>
+
+      {showModal && (
+        <AdminMatchModal
+          match={selectedMatch?.id ? selectedMatch : null}
+          onClose={() => {
+            setShowModal(false);
+            setSelectedMatch(null);
+          }}
+          onSaved={fetchData}
+        />
+      )}
+    </div>
+  );
+}
